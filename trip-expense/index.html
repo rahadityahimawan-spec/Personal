@@ -416,7 +416,7 @@ function renderSet(s){
   <div class="sec"><h3>Trip</h3><div class="form">
     <label class="f">Nama trip<input id="setName" value="${esc(cur.name||'')}"></label>
     <div class="g2"><label class="f">Mulai<input id="setStart" type="date" value="${esc(cur.start||'')}"></label><label class="f">Selesai<input id="setEnd" type="date" value="${esc(cur.end||'')}"></label></div>
-    <label class="f">Peserta (pisahkan dengan koma)<input id="setPeople" value="${esc((cur.people||[]).join(', '))}" placeholder="mis. Ray, Nadia"></label>
+    <label class="f">Peserta (pisahkan dengan koma)<input id="setPeople" value="${esc((cur.people||[]).join(', '))}" placeholder="mis. Andi, Sari"></label>
     <div class="row2"><button class="btn dark" id="saveTrip">Simpan trip</button><button class="btn danger" id="delTrip">Hapus trip</button></div></div></div>`;
   $('saveRates')?.addEventListener('click',async()=>{
     const r={...(cur.rates||{})};for(const i of document.querySelectorAll('#rates input')){const v=parseFloat(i.value);if(v>0)r[i.dataset.c]=v;else delete r[i.dataset.c]}
@@ -462,7 +462,7 @@ function tripForm(){
   sheet('Trip baru',`<form class="form" id="tf">
     <label class="f">Nama trip<input id="nfName" required placeholder="mis. Jepang Des 2026" autocomplete="off"></label>
     <div class="g2"><label class="f">Mulai<input id="nfStart" type="date"></label><label class="f">Selesai<input id="nfEnd" type="date"></label></div>
-    <label class="f">Peserta (pisahkan dengan koma)<input id="nfPeople" placeholder="mis. Ray, Nadia"></label>
+    <label class="f">Peserta (pisahkan dengan koma)<input id="nfPeople" placeholder="mis. Andi, Sari"></label>
     <p class="note" style="margin:0">Semua jumlah dikonversi ke Rupiah. Kurs diisi setelah bon terbaca.</p>
     <button class="btn pri">Buat trip</button></form>`,close=>{
     $('nfName').focus();
