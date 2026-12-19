@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Expense trip</title>
-<meta name="claude:search" content="Aplikasi pencatat pengeluaran perjalanan untuk HP: buat folder per trip, foto bon atau unggah screenshot tiket dan booking, lalu Claude membaca tanggal, vendor dan jumlahnya. Menampilkan total dalam Rupiah per kategori, hari dan orang, menandai transaksi dobel, dan mengekspor file Excel yang bisa diedit. Mirip expense tracker atau aplikasi scan struk, dengan kartu trip bergaya boarding pass.">
+<meta name="claude:search" content="Aplikasi pencatat pengeluaran perjalanan untuk HP: buat folder per trip, foto bon atau unggah banyak gambar, screenshot tiket dan PDF berisi kumpulan bon sekaligus, lalu Claude membaca tanggal, vendor dan jumlahnya. Menampilkan total dalam Rupiah per kategori, hari dan orang, menandai transaksi dobel, dan mengekspor file Excel yang bisa diedit. Mirip expense tracker atau aplikasi scan struk, dengan kartu trip bergaya boarding pass.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700&family=Inter:wght@400;500;600&display=swap">
 <style>
@@ -68,7 +68,7 @@ button{cursor:pointer}
 .act small{display:block;font-weight:400;color:var(--soft);font-size:13px}
 .minor{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .minor .btn{flex:1 1 140px}
-.prog{margin-top:14px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.prog{position:sticky;bottom:12px;z-index:5;box-shadow:0 6px 20px rgb(16 34 58/.14);margin-top:14px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
 .prog .row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .prog .pb{height:8px;border-radius:4px;background:var(--chip);margin-top:10px;overflow:hidden}
 .prog .pb i{display:block;height:100%;background:var(--acc);transition:width .3s}
@@ -166,10 +166,10 @@ label.f{display:grid;gap:4px;font-size:13px;font-weight:600;color:var(--soft)}
     <div class="wrap">
       <div class="actions" id="upActs">
         <button class="act" id="camBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg><span>Foto bon<small>Buka kamera</small></span></button>
-        <button class="act" id="galBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 16l5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="8.5" r="1.5"/></svg><span>Unggah<small>Screenshot tiket, booking</small></span></button>
+        <button class="act" id="galBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 16l5-5 4 4 3-3 4 4"/><circle cx="15.5" cy="8.5" r="1.5"/></svg><span>Unggah<small>Banyak foto, screenshot, PDF</small></span></button>
       </div>
       <input type="file" id="camIn" accept="image/*" capture="environment" class="hide">
-      <input type="file" id="galIn" accept="image/*" multiple class="hide">
+      <input type="file" id="galIn" accept="image/*,application/pdf,.pdf" multiple class="hide">
       <div class="minor"><button class="btn" id="manualBtn">Tambah manual</button><button class="btn" id="exportBtn">Unduh Excel</button></div>
       <div class="warnbox hide" id="noUp"></div>
       <div class="prog hide" id="prog">
@@ -479,7 +479,7 @@ function editItem(i){
   const ppl=[...(cur.people||[])];if(i.paidBy&&!ppl.includes(i.paidBy))ppl.push(i.paidBy);
   sheet(i.status==='done'?'Detail transaksi':'Isi transaksi',`
     ${i.assetId?`<div class="photo"><img id="ePhoto" src="/_blob/${encodeURIComponent(i.assetId)}" alt="Foto bon"></div>`:''}
-    ${i.kind&&KINDL[i.kind]?`<p class="note" style="margin:-6px 0 12px">Jenis dokumen: ${esc(KINDL[i.kind])}${i.note?' · '+esc(i.note):''}</p>`:''}
+    ${KINDL[i.kind]||i.src?`<p class="note" style="margin:-6px 0 12px">${[KINDL[i.kind]?'Jenis dokumen: '+esc(KINDL[i.kind]):'',i.src?'Dari '+esc(i.src):'',i.note?esc(i.note):''].filter(Boolean).join(' · ')}</p>`:''}
     <form class="form" id="ef">
       <label class="f">Vendor<input id="eVendor" value="${esc(i.vendor||'')}" autocomplete="off"></label>
       <label class="f">Keterangan<input id="eDesc" value="${esc(i.description||'')}" autocomplete="off"></label>
@@ -532,65 +532,140 @@ async function shrink(file){
     c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);bmp.close?.();
     const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));return b||file}catch{return file}
 }
-let upBusy=0;
+let upBusy=false,upDone=0,upTotal=0,upLabel='',qActive=0,finishTimer=null;const durs=[];
+const PDFJS='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/';
+const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=no;document.head.append(s)});
+async function loadPdfLib(){
+  if(!window.pdfjsWorker)await loadScript(PDFJS+'pdf.worker.min.js');
+  if(!window.pdfjsLib)await loadScript(PDFJS+'pdf.min.js');
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc=PDFJS+'pdf.worker.min.js';
+  return window.pdfjsLib;
+}
+async function renderPdfPage(doc,n){
+  const page=await doc.getPage(n);const v0=page.getViewport({scale:1});
+  const vp=page.getViewport({scale:Math.min(4,2400/Math.max(v0.width,v0.height))});
+  const c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
+  const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
+  await page.render({canvasContext:ctx,viewport:vp}).promise;page.cleanup?.();
+  return await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+}
+const isPdf=f=>f.type==='application/pdf'||/\.pdf$/i.test(f.name||'');
+const MAXPAGES=60;
+async function keepAwake(){if(wake&&!wake.released)return;try{wake=await navigator.wakeLock?.request('screen')}catch{wake=null}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&(upBusy||qBusy))keepAwake()});
+
 async function upload(files){
   if(!files.length||!cur||!assets)return;
-  const trip=cur.id,by=payer();upBusy+=files.length;let n=0;const jobs=[];
-  showProg(`Mengunggah ${n}/${files.length} foto…`,0,'Jangan tutup aplikasi sampai unggahan selesai.');
+  if(upBusy){toast('Tunggu unggahan sebelumnya selesai dulu.');return}
+  const trip=cur.id,by=payer();
+  upBusy=true;upDone=0;upTotal=0;upLabel='';clearTimeout(finishTimer);finishTimer=null;
+  if(!qBusy){qDone=0;qTotal=0;durs.length=0}
+  keepAwake();renderProgress();
+  const plan=[];
   for(const f of files){
+    if(isPdf(f)){
+      try{const lib=await loadPdfLib();const doc=await lib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
+        const pages=Math.min(doc.numPages,MAXPAGES);if(doc.numPages>MAXPAGES)toast(`${f.name}: hanya ${MAXPAGES} halaman pertama yang diambil.`,6000);
+        for(let n=1;n<=pages;n++)plan.push({pdf:doc,n,name:f.name,pages})}
+      catch(e){toast('PDF tidak bisa dibuka: '+(f.name||'file'),6000)}
+    }else plan.push({file:f});
+  }
+  upTotal=plan.length;renderProgress();
+  let ok=0;
+  for(const it of plan){
+    upLabel=it.pdf?`${it.name} · halaman ${it.n} dari ${it.pages}`:'';renderProgress();
     try{
-      const blob=await shrink(f);
+      const blob=it.pdf?await renderPdfPage(it.pdf,it.n):await shrink(it.file);
+      if(!blob)throw {code:'render'};
       const a=await assets.upload(blob.type?blob:new Blob([blob],{type:'image/jpeg'}));
       const id=newId('i');
-      await db.doc(`trips/${trip}/items/${id}`).set({status:'pending',assetId:a.id,paidBy:by,createdAt:Date.now(),updatedAt:Date.now()});
-      blobs.set(id,blob);jobs.push({id,assetId:a.id,trip});
-    }catch(e){toast('Satu foto gagal diunggah ('+(e.code||'error')+')')}
-    n++;showProg(`Mengunggah ${n}/${files.length} foto…`,n/files.length*100,'Jangan tutup aplikasi sampai unggahan selesai.');
+      const src=it.pdf?`${it.name} · hal. ${it.n}`:'';
+      await db.doc(`trips/${trip}/items/${id}`).set({status:'pending',assetId:a.id,paidBy:by,src,createdAt:Date.now(),updatedAt:Date.now()});
+      blobs.set(id,blob);ok++;
+      enqueue([{id,assetId:a.id,trip}]);
+    }catch(e){toast((it.pdf?'Halaman '+it.n+' gagal diunggah':'Satu foto gagal diunggah')+' ('+(e.code||'error')+')')}
+    upDone++;renderProgress();
   }
-  upBusy-=files.length;
-  if(jobs.length){toast(jobs.length+' foto tersimpan di folder trip');enqueue(jobs)}else renderTrip();
+  upBusy=false;upLabel='';
+  for(const it of plan)if(it.pdf&&it.n===it.pages)it.pdf.destroy?.();
+  if(ok)toast(ok+' gambar tersimpan di folder trip');
+  if(!qBusy)finish();else renderProgress();
 }
 function enqueue(jobs){
   if(!sample||!canImg){renderTrip();return}
   for(const j of jobs)if(!queue.some(q=>q.id===j.id)){queue.push(j);qTotal++}
   qStop=false;runQueue();
 }
-async function runQueue(){
-  if(qBusy)return;qBusy=true;
-  try{wake=await navigator.wakeLock?.request('screen')}catch{}
+async function worker(){
   while(queue.length&&!qStop){
-    const j=queue.shift();
-    renderProgQ();
-    await readOne(j);
-    qDone++;
+    const j=queue.shift();qActive++;renderProgress();
+    const t0=Date.now();const r=await readOne(j);qActive--;
+    if(r==='retry')continue;
+    qDone++;if(r==='done')durs.push(Date.now()-t0);
+    renderProgress();
   }
-  qBusy=false;qDone=0;qTotal=0;try{await wake?.release()}catch{}wake=null;renderTrip();
 }
-function showProg(t,pct,p,btn){$('prog').classList.remove('hide');$('progT').textContent=t;$('progBar').style.width=pct+'%';$('progP').textContent=p||'';$('progBtn').classList.toggle('hide',!btn);if(btn)$('progBtn').textContent=btn}
-function renderProgQ(){if(qTotal)showProg(`Claude membaca ${Math.min(qDone+1,qTotal)} dari ${qTotal}…`,qDone/qTotal*100,'Semua foto sudah aman tersimpan. Biarkan aplikasi terbuka sampai selesai; kalau tertutup, sisanya bisa dilanjutkan nanti dari HP mana pun.')}
+async function runQueue(){
+  if(qBusy)return;qBusy=true;keepAwake();renderProgress();
+  await Promise.all([worker(),worker()]);
+  qBusy=false;
+  if(!upBusy)finish();
+}
+function finish(){
+  const n=qDone;try{wake?.release()}catch{}wake=null;
+  if(n&&!qStop){
+    finishTimer=setTimeout(()=>{finishTimer=null;qDone=0;qTotal=0;renderTrip()},9000);
+    renderTrip();
+    showProg(`Selesai: ${n} gambar sudah dibaca`,100,'Cek hasilnya di bawah. Transaksi dengan tanda oranye perlu dicek (filter “Perlu dicek”).');
+    try{navigator.vibrate?.(200)}catch{}
+  }else{qDone=0;qTotal=0;renderTrip()}
+}
+function showProg(t,pct,p,btn){$('prog').classList.remove('hide');$('progT').textContent=t;$('progBar').style.width=Math.max(0,Math.min(100,pct))+'%';$('progP').textContent=p||'';$('progBtn').classList.toggle('hide',!btn);if(btn)$('progBtn').textContent=btn}
+function eta(){
+  const left=(qTotal-qDone)+(upBusy?upTotal-upDone:0);if(left<=0)return 'hampir selesai';
+  const avg=durs.length?durs.reduce((a,b)=>a+b,0)/durs.length:25000;
+  const sec=Math.round(left*avg/2/1000);
+  return sec<60?'kurang dari 1 menit lagi':`sekitar ${Math.round(sec/60)} menit lagi`;
+}
+function renderProgress(){
+  if(!cur)return;
+  if(upBusy){
+    const tot=Math.max(1,upTotal+qTotal),done=upDone+qDone;
+    showProg(upTotal?`Mengunggah ${Math.min(upDone+1,upTotal)} dari ${upTotal}`+(qDone?` · ${qDone} sudah dibaca`:''):'Menyiapkan file…',done/tot*100,
+      (upLabel?upLabel+'. ':'')+'Tetap di aplikasi sampai unggahan selesai. Claude mulai membaca sambil menunggu.');
+    return;
+  }
+  if(qBusy&&qTotal){
+    showProg(`Claude membaca: ${qDone} dari ${qTotal} selesai`,qDone/qTotal*100,
+      `Semua gambar sudah aman tersimpan, ${eta()}. HP boleh ditaruh; layar dibuat tetap menyala. Jangan kunci layar atau pindah aplikasi. Kalau terhenti, buka lagi dan ketuk “Lanjutkan”.`);
+    return;
+  }
+  renderProg(analyze().s);
+}
 function renderProg(s){
-  if(upBusy)return;
-  if(qBusy){renderProgQ();return}
+  if(upBusy||(qBusy&&qTotal)){renderProgress();return}
+  if(finishTimer)return;
   const waiting=items.filter(i=>i.status==='pending'||(i.status==='processing'&&Date.now()-(i.updatedAt||0)>300000));
-  if(waiting.length&&sample&&canImg){showProg(`${waiting.length} foto belum dibaca`,0,'Bisa jadi aplikasi tertutup saat membaca, atau diunggah dari HP lain.','Baca sekarang');return}
-  if(s.errors&&sample&&canImg){showProg(`${s.errors} foto gagal dibaca`,0,'Coba baca ulang, atau ketuk fotonya untuk isi manual.','Coba lagi');return}
+  if(waiting.length&&sample&&canImg){showProg(`${waiting.length} gambar belum dibaca`,0,'Pembacaan terhenti (aplikasi tertutup atau layar terkunci), atau gambar diunggah dari HP lain.','Lanjutkan');return}
+  if(s.errors&&sample&&canImg){showProg(`${s.errors} gambar gagal dibaca`,0,'Coba baca ulang, atau ketuk gambarnya untuk isi manual.','Coba lagi');return}
   $('prog').classList.add('hide');
 }
 $('progBtn').onclick=()=>{
   const ws=items.filter(i=>i.assetId&&(i.status==='pending'||i.status==='error'||(i.status==='processing'&&Date.now()-(i.updatedAt||0)>300000)));
+  clearTimeout(finishTimer);finishTimer=null;qDone=0;qTotal=0;durs.length=0;
   enqueue(ws.map(i=>({id:i.id,assetId:i.assetId,trip:cur.id})));
 };
 
 function prompt(t){
   return `You read photos of travel expense documents for a personal trip log. The trip: "${t.name}", ${t.start||'?'} to ${t.end||'?'}. Travelers' home currency is IDR.
-The image is ONE of: a shop/restaurant receipt, a taxi/transport receipt, a flight e-ticket or booking confirmation, a hotel booking or hotel bill, a train/bus ticket, an attraction ticket, a card/e-wallet payment screenshot, or something that is not an expense.
+The image shows ONE document or SEVERAL documents (for example a scanned PDF page or a photo with several receipts side by side). Each document is one of: a shop/restaurant receipt, a taxi/transport receipt, a flight e-ticket or booking confirmation, a hotel booking or hotel bill, a train/bus ticket, an attraction ticket, a card/e-wallet payment screenshot, or something that is not an expense.
 
 Return ONLY JSON:
 {"doc_type":"receipt|flight_ticket|hotel_booking|train_ticket|other_booking|not_expense|other",
  "transactions":[{"date":"YYYY-MM-DD","time":"HH:MM","vendor":"","description":"","category":"flight|transport|lodging|food|activity|shopping|admin|other","currency":"ISO 4217","amount":0,"method":"cash|card|ewallet|transfer|unknown","timing":"prepaid|on_trip","reference":"","service_date":"","confidence":"high|medium|low","note":""}]}
 
 Rules:
-- One transaction per separate payment. A receipt is normally one transaction. A booking that lists one total price is one transaction even with several flights or nights.
+- One transaction per separate payment. Each separate receipt in the image is its own transaction; list them in reading order (top to bottom, left to right) and never merge two receipts. A receipt is normally one transaction. A booking that lists one total price is one transaction even with several flights or nights.
 - amount = the TOTAL actually paid (after tax, discount, service charge), as a plain number without separators. Never the subtotal, change, or cash tendered.
 - date = the payment or purchase date. For bookings, the booking/issue date if shown, else the travel date. If the year is missing, infer it from the trip dates. Leave "" if unknown.
 - service_date = travel or stay dates for tickets and hotels in short form (e.g. "14-18 Dec 2026"), else "".
@@ -606,7 +681,7 @@ async function readOne(j){
   const ref=db.doc(`trips/${j.trip}/items/${j.id}`);
   try{
     const l=await ref.acquire({holder:DEV,ttlMs:240000});
-    if(!l.acquired)return;
+    if(!l.acquired)return 'skip';
     await ref.update({status:'processing',updatedAt:Date.now()});
     let blob=blobs.get(j.id);
     if(!blob){const r=await fetch('/_blob/'+encodeURIComponent(j.assetId));if(!r.ok)throw {code:'fetch'};blob=await r.blob()}
@@ -622,10 +697,11 @@ async function readOne(j){
     if(!tx.length){await ref.update({kind,status:'done',vendor:kind==='not_expense'?'Bukan pengeluaran':'',excluded:kind==='not_expense',amount:null,confidence:'low',note:kind==='not_expense'?'Claude menilai gambar ini bukan bukti pengeluaran.':'Tidak ada transaksi terbaca.',updatedAt:Date.now()});return}
     await ref.update(map(tx[0]));
     const base=items.find(x=>x.id===j.id)||{};
-    for(const x of tx.slice(1,10)){await db.doc(`trips/${j.trip}/items/${newId('i')}`).set({...map(x),assetId:j.assetId,paidBy:base.paidBy||'',createdAt:Date.now()})}
-    blobs.delete(j.id);
+    for(const x of tx.slice(1,20)){await db.doc(`trips/${j.trip}/items/${newId('i')}`).set({...map(x),assetId:j.assetId,paidBy:base.paidBy||'',src:base.src||'',createdAt:Date.now()})}
+    blobs.delete(j.id);return 'done';
   }catch(e){
     const c=e?.code;
+    if((c==='upstream_error'||c==='fetch'||c==='unavailable'||!c)&&!j.retried){j.retried=true;await ref.update({status:'pending',updatedAt:Date.now()}).catch(()=>{});queue.push(j);return 'retry'}
     if(c==='not_granted'||c==='sampling_disabled'||c==='images_unavailable'){qStop=true;canImg=false;renderUpState();toast('Claude tidak diizinkan membaca foto. Isi transaksi secara manual dengan mengetuk fotonya.',6000)}
     else if(c==='rate_limited'){qStop=true;toast('Batas pemakaian Claude tercapai. Coba “Baca sekarang” lagi nanti.',6000)}
     else if(c==='session_expired'){qStop=true;toast('Sesi Claude habis, silakan masuk lagi.',6000)}
@@ -662,14 +738,14 @@ $('exportBtn').onclick=async()=>{
       {header:'No',key:'no',width:5},{header:'Tanggal bayar',key:'date',width:13},{header:'Jam',key:'time',width:7},{header:'Vendor',key:'vendor',width:28},{header:'Keterangan',key:'desc',width:36},
       {header:'Kategori',key:'cat',width:20},{header:'Dibayar oleh',key:'paid',width:14},{header:'Metode bayar',key:'met',width:14},{header:'Waktu bayar',key:'tim',width:12},{header:'Tanggal layanan',key:'svc',width:16},
       {header:'No. referensi',key:'ref',width:16},{header:'Jenis dokumen',key:'kind',width:16},{header:'Mata uang',key:'cur',width:10},{header:'Jumlah',key:'amt',width:14},{header:'Kurs',key:'rate',width:11},
-      {header:'Jumlah (Rp)',key:'idr',width:16},{header:'Dihitung',key:'inc',width:10},{header:'Perlu dicek',key:'flag',width:28},{header:'Catatan',key:'note',width:30}];
+      {header:'Jumlah (Rp)',key:'idr',width:16},{header:'Dihitung',key:'inc',width:10},{header:'Perlu dicek',key:'flag',width:28},{header:'Catatan',key:'note',width:30},{header:'Sumber file',key:'src',width:24}];
     head(ws,1);
     rows.forEach((i,n)=>{const r=n+2;
       ws.addRow({no:n+1,date:pdu(i.date)||null,time:i.time||'',vendor:i.vendor||'',desc:i.description||'',cat:CATL[i.category]||'Lainnya',paid:i.paidBy||'',met:METL[i.method]||'',tim:i.timing==='prepaid'?'Prepaid':'Saat trip',svc:i.serviceDate||'',ref:i.reference||'',kind:KINDL[i.kind]||'',cur:i.currency||'IDR',amt:i.amount??null,
-        rate:{formula:`IFERROR(VLOOKUP(M${r},Kurs!$A$2:$B$${kEnd},2,FALSE),0)`},idr:{formula:`IF(Q${r}="Ya",N${r}*O${r},0)`},inc:i.excluded?'Tidak':'Ya',flag:(flags.get(i.id)||[]).join('; '),note:[i.notes,i.note].filter(Boolean).join(' · ')});
+        rate:{formula:`IFERROR(VLOOKUP(M${r},Kurs!$A$2:$B$${kEnd},2,FALSE),0)`},idr:{formula:`IF(Q${r}="Ya",N${r}*O${r},0)`},inc:i.excluded?'Tidak':'Ya',flag:(flags.get(i.id)||[]).join('; '),note:[i.notes,i.note].filter(Boolean).join(' · '),src:i.src||''});
     });
     ws.getColumn('date').numFmt='dd-mmm-yyyy';ws.getColumn('amt').numFmt='#,##0.##';ws.getColumn('rate').numFmt='#,##0.00';ws.getColumn('idr').numFmt='#,##0';
-    ws.autoFilter={from:'A1',to:'S1'};
+    ws.autoFilter={from:'A1',to:'T1'};
     const tr=ws.addRow({desc:'TOTAL',idr:{formula:`SUM(P2:P${last})`}});tr.font={bold:true};tr.fill={type:'pattern',pattern:'solid',fgColor:{argb:sky}};
     for(let r=2;r<=last;r++)ws.getCell('Q'+r).dataValidation={type:'list',allowBlank:false,formulae:['"Ya,Tidak"']};
     // Rekap
