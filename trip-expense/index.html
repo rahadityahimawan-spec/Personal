@@ -217,7 +217,7 @@ const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth
 const ico={doc:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M9 12h7M9 16h5"/></svg>',
 x:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'};
 
-let db=null,assets=null,sample=null,downloads=null,canImg=false,canSearch=false;
+let db=null,assets=null,sample=null,downloads=null,canImg=false;
 let trips=[],tripsLoaded=false,cur=null,items=[],itemsLoaded=false,unsubItems=null,tab='items',filter='all';
 const queue=[];let qBusy=false,qDone=0,qTotal=0,qStop=false,wake=null;
 const blobs=new Map();
@@ -230,7 +230,7 @@ async function boot(){
   if(!c?.use){$('homeStatus').textContent='Buka halaman ini di Claude agar data bisa disimpan dan dibagi.';return}
   c.use('assets').then(a=>{assets=a;renderUpState()});
   c.use('downloads').then(d=>{downloads=d});
-  c.use('sample').then(async s=>{sample=s;if(s){const l=await s.limits().catch(()=>null);canImg=!!l?.images;canSearch=!!l?.webSearch}renderUpState()});
+  c.use('sample').then(async s=>{sample=s;if(s){const l=await s.limits().catch(()=>null);canImg=!!l?.images}renderUpState()});
   db=await c.use('db');
   if(!db){$('homeStatus').textContent='Penyimpanan tidak tersedia. Pastikan Anda sudah masuk ke akun Claude.';return}
   const timer=setTimeout(()=>{if(!tripsLoaded)$('homeStatus').textContent='Data belum bisa dijangkau. Periksa koneksi internet; halaman akan memuat sendiri begitu tersambung.'},10000);
@@ -272,7 +272,7 @@ function openTrip(t){
   const timer=setTimeout(()=>{if(!itemsLoaded)$('items').innerHTML='<div class="status">Data belum bisa dijangkau. Periksa koneksi internet.</div>'},10000);
   unsubItems=db.collection('trips/'+t.id+'/items').onSnapshot(s=>{
     items=s.docs.map(d=>({id:d.id,...d.data()}));
-    if(!s.metadata.fromCache){itemsLoaded=true;clearTimeout(timer);saveSummary()}
+    if(!s.metadata.fromCache){itemsLoaded=true;clearTimeout(timer);ensureRates();saveSummary()}
     renderTrip();
   },e=>{clearTimeout(timer);$('items').innerHTML='<div class="status">Gagal memuat ('+esc(e.code)+').</div>'});
   renderTrip();
@@ -285,7 +285,32 @@ $('payerBtn').onclick=()=>{const p=cur.people||[];if(p.length<2){toast('Tambahka
 
 /* ---------- reconciliation ---------- */
 const norm=s=>String(s||'').toLowerCase().normalize('NFKD').replace(/[^a-z0-9\u3040-\u30ff\u4e00-\u9fff ]/g,' ').replace(/\b(the|pt|co|ltd|inc|hotel|store|shop|restaurant)\b/g,' ').replace(/\s+/g,' ').trim();
-function rateOf(c){if(!c)return null;if(c==='IDR')return 1;const r=Number(cur?.rates?.[c]);return r>0?r:null}
+/* Kurs: manual (cur.rates) menang; selain itu kurs harian otomatis per tanggal transaksi */
+const autoLocal={},rateFail=new Set();let rateBusy=false;
+const rateDay=i=>{const t=today(),d=i.date||cur?.end||t;return d>t?t:d};
+const manualRate=c=>{const r=Number(cur?.rates?.[c]);return r>0?r:null};
+function autoRate(c,d){const r=Number(cur?.autoRates?.[c]?.[d]??autoLocal[c+d]);return r>0?r:null}
+function rateOf(i){const c=i.currency||'IDR';return c==='IDR'?1:manualRate(c)||autoRate(c,rateDay(i))}
+const dayBefore=(d,n)=>{const x=pdu(d);x.setUTCDate(x.getUTCDate()-n);return x.toISOString().slice(0,10)};
+async function fetchRate(c,d){
+  const k=c.toLowerCase();
+  for(let n=0;n<4;n++){
+    try{const m=await import(`https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${dayBefore(d,n)}/v1/currencies/${k}.json/+esm`);
+      const r=Number((m.default||m)?.[k]?.idr);if(r>0)return r}catch{}
+  }
+  return null;
+}
+async function ensureRates(){
+  if(rateBusy||!cur||!itemsLoaded)return;
+  const trip=cur.id,need=new Map();
+  for(const i of items){const c=i.currency;if(i.status!=='done'||!c||c==='IDR'||manualRate(c))continue;const d=rateDay(i);if(!autoRate(c,d)&&!rateFail.has(c+d))need.set(c+d,[c,d])}
+  if(!need.size)return;
+  rateBusy=true;const got={},jobs=[...need.values()];
+  await Promise.all([0,1,2,3].map(async()=>{while(jobs.length){const [c,d]=jobs.shift();const r=await fetchRate(c,d);if(r){autoLocal[c+d]=r;(got[c]??={})[d]=r}else rateFail.add(c+d)}}));
+  rateBusy=false;
+  if(Object.keys(got).length)await db.doc('trips/'+trip).update({autoRates:got}).catch(()=>{});
+  if(cur){renderTrip();saveSummary();ensureRates()}
+}
 function analyze(){
   const done=items.filter(i=>i.status==='done');
   const flags=new Map(items.map(i=>[i.id,[]]));
@@ -294,7 +319,7 @@ function analyze(){
     if(i.excluded)continue;
     if(!(Number(i.amount)>0))add(i.id,'Jumlah kosong');
     if(!i.date)add(i.id,'Tanggal kosong');
-    if(i.currency&&!rateOf(i.currency))add(i.id,'Kurs '+i.currency+' belum diisi');
+    if(i.currency&&!rateOf(i)&&!rateBusy)add(i.id,'Kurs '+i.currency+' belum ada');
     if(i.confidence==='low')add(i.id,'Kurang terbaca');
     if(i.timing==='on_trip'&&i.date&&cur.start&&cur.end&&(i.date<cur.start||i.date>cur.end))add(i.id,'Di luar tanggal trip');
     if(i.kind==='not_expense')add(i.id,'Bukan pengeluaran?');
@@ -318,7 +343,7 @@ function analyze(){
     if((flags.get(i.id)||[]).length)s.flags++;
   }
   for(const i of live){
-    const r=rateOf(i.currency||'IDR');
+    const r=rateOf(i);
     if(!r){s.missingRate.add(i.currency);continue}
     const v=Number(i.amount)*r;i._idr=v;
     s.total+=v;s.count++;
@@ -334,7 +359,7 @@ let lastSum='';
 async function saveSummary(){
   if(!cur||!itemsLoaded)return;
   const {s}=analyze();const sum={total:Math.round(s.total),count:s.count,flags:s.flags};
-  const k=JSON.stringify(sum);if(k===lastSum||k===JSON.stringify(cur.summary||{}))return;lastSum=k;
+  const o=cur.summary||{};if(rateBusy||(o.total===sum.total&&o.count===sum.count&&o.flags===sum.flags))return;const k=cur.id+JSON.stringify(sum);if(k===lastSum)return;lastSum=k;
   try{await db.doc('trips/'+cur.id).update({summary:sum})}catch{}
 }
 
@@ -397,7 +422,7 @@ function renderSum(s){
     <span>Dibayar selama trip</span><b>${esc(rp(s.byTiming.on_trip))}</b>
     ${nights?`<span>Rata-rata per hari selama trip (${nights} hari)</span><b>${esc(rp(s.byTiming.on_trip/nights))}</b>`:''}
     <span>Jumlah transaksi dihitung</span><b>${s.count}</b></div>
-    ${s.missingRate.size?`<div class="warnbox">Belum masuk total karena kurs belum diisi: ${esc([...s.missingRate].join(', '))}. Isi di tab “Kurs & trip”.</div>`:''}
+    ${s.missingRate.size?`<div class="warnbox">Belum masuk total karena kursnya belum ditemukan: ${esc([...s.missingRate].join(', '))}. Buka tab “Kurs & trip”.</div>`:''}
     ${s.flags?`<div class="warnbox">${s.flags} transaksi perlu dicek (kemungkinan dobel, tanggal di luar trip, atau kurang terbaca). Buka “Perlu dicek” di tab Transaksi.</div>`:''}</div>
   <div class="sec"><h3>Per orang yang membayar</h3><div class="bars">${bars(s.byPerson,null,true)||'<p class="note">Belum ada data.</p>'}</div></div>
   <div class="sec"><h3>Per hari</h3><div class="bars">${dayRows||'<p class="note">Belum ada data.</p>'}</div></div>
@@ -409,9 +434,12 @@ function renderSet(s){
   const rates=cur.rates||{};
   $('pane-set').innerHTML=`
   <div class="sec"><h3>Kurs ke Rupiah</h3>
-    <p class="note" style="margin:0 0 10px">Satu kurs tetap per mata uang untuk seluruh trip. Isi dengan kurs rata-rata yang Anda dapat (money changer atau tagihan kartu). Di Excel kurs ini ada di sheet “Kurs” dan bisa diubah; semua total ikut berubah.</p>
-    <div class="form" id="rates">${curs.length?curs.map(c=>`<label class="rate f"><span>${esc(c)}</span><input id="rate-${esc(c)}" data-c="${esc(c)}" type="number" inputmode="decimal" step="any" min="0" placeholder="1 ${esc(c)} = … Rupiah" value="${rates[c]?esc(rates[c]):''}"></label>`).join(''):'<p class="note">Mata uang asing akan muncul di sini setelah bon terbaca.</p>'}</div>
-    ${curs.length?`<div class="row2"><button class="btn dark" id="saveRates">Simpan kurs</button>${canSearch?'<button class="btn" id="findRates">Cari kurs hari ini</button>':''}</div><p class="note" id="rateNote"></p>`:''}
+    <p class="note" style="margin:0 0 10px">Terisi otomatis: tiap transaksi memakai kurs tengah pasar pada tanggalnya. Angkanya bisa sedikit berbeda dari money changer atau tagihan kartu.</p>
+    ${curs.length?curs.map(c=>{const v=items.filter(i=>i.currency===c&&i.status==='done').map(i=>autoRate(c,rateDay(i))).filter(Boolean),f=n=>new Intl.NumberFormat('id-ID',{maximumFractionDigits:2}).format(n);const lo=Math.min(...v),hi=Math.max(...v);
+      return `<div class="kv" style="margin-bottom:8px"><span>1 ${esc(c)}</span><b>${manualRate(c)?'Rp '+esc(f(manualRate(c)))+' (manual)':v.length?'Rp '+esc(lo===hi?f(lo):f(lo)+' – '+f(hi)):rateBusy?'Mencari…':'Belum ditemukan'}</b></div>`}).join(''):'<p class="note">Mata uang asing akan muncul di sini setelah bon terbaca.</p>'}
+    ${curs.length?`<details${s.missingRate.size?' open':''}><summary style="min-height:44px;display:flex;align-items:center;cursor:pointer;font-weight:600">Pakai kurs sendiri (opsional)</summary>
+    <div class="form" id="rates">${curs.map(c=>`<label class="rate f"><span>${esc(c)}</span><input id="rate-${esc(c)}" data-c="${esc(c)}" type="number" inputmode="decimal" step="any" min="0" placeholder="Kosongkan = otomatis" value="${rates[c]?esc(rates[c]):''}"></label>`).join('')}</div>
+    <div class="row2"><button class="btn dark" id="saveRates">Simpan kurs</button>${s.missingRate.size?'<button class="btn" id="retryRates">Cari kurs lagi</button>':''}</div></details>`:''}
   </div>
   <div class="sec"><h3>Trip</h3><div class="form">
     <label class="f">Nama trip<input id="setName" value="${esc(cur.name||'')}"></label>
@@ -419,23 +447,15 @@ function renderSet(s){
     <label class="f">Peserta (pisahkan dengan koma)<input id="setPeople" value="${esc((cur.people||[]).join(', '))}" placeholder="mis. Andi, Sari"></label>
     <div class="row2"><button class="btn dark" id="saveTrip">Simpan trip</button><button class="btn danger" id="delTrip">Hapus trip</button></div></div></div>`;
   $('saveRates')?.addEventListener('click',async()=>{
-    const r={...(cur.rates||{})};for(const i of document.querySelectorAll('#rates input')){const v=parseFloat(i.value);if(v>0)r[i.dataset.c]=v;else delete r[i.dataset.c]}
-    try{await db.doc('trips/'+cur.id).update({rates:r});toast('Kurs disimpan')}catch(e){toast('Gagal menyimpan kurs ('+e.code+')')}
+    const r={...(cur.rates||{})};for(const i of document.querySelectorAll('#rates input')){const v=parseFloat(i.value);if(v>0)r[i.dataset.c]=v;else r[i.dataset.c]=null}
+    try{await db.doc('trips/'+cur.id).update({rates:r});toast('Kurs disimpan');cur={...cur,rates:r};ensureRates();renderTrip()}catch(e){toast('Gagal menyimpan kurs ('+e.code+')')}
   });
-  $('findRates')?.addEventListener('click',()=>findRates(curs));
+  $('retryRates')?.addEventListener('click',()=>{rateFail.clear();ensureRates();toast('Mencari kurs…')});
   $('saveTrip').onclick=async()=>{
     const people=$('setPeople').value.split(',').map(x=>x.trim()).filter(Boolean);
     try{await db.doc('trips/'+cur.id).update({name:$('setName').value.trim()||'Trip',start:$('setStart').value,end:$('setEnd').value,people});toast('Trip disimpan')}catch(e){toast('Gagal menyimpan ('+e.code+')')}
   };
   $('delTrip').onclick=()=>confirmBox('Hapus trip “'+cur.name+'”?','Semua transaksi dan foto di trip ini ikut terhapus untuk semua orang. Tidak bisa dibatalkan.','Hapus',deleteTrip);
-}
-async function findRates(curs){
-  const n=$('rateNote');n.textContent='Mencari kurs terbaru…';
-  try{
-    const r=await sample.json(`Find today's mid-market exchange rate to Indonesian Rupiah (IDR) for these currencies: ${curs.join(', ')}. Reply with only JSON: {"rates":{"JPY":104.2},"date":"YYYY-MM-DD","source":"site name"} where each value is how many IDR equal 1 unit of that currency.`,{webSearch:true,modelTier:'default',cache:false});
-    let filled=0;for(const c of curs){const v=Number(r?.rates?.[c]);const el=$('rate-'+c);if(v>0&&el){el.value=String(+v.toFixed(4));filled++}}
-    n.textContent=filled?`Kurs tengah per ${r.date||'hari ini'}${r.source?' dari '+r.source:''}. Periksa dulu, lalu tekan “Simpan kurs”.`:'Kurs tidak ditemukan. Isi manual.';
-  }catch(e){n.textContent=e.code==='not_granted'?'Izin memakai Claude ditolak.':'Gagal mencari kurs. Isi manual.'}
 }
 async function deleteTrip(){
   const t=cur;location.hash='';closeTrip();
@@ -447,13 +467,15 @@ async function deleteTrip(){
 }
 
 /* ---------- sheets ---------- */
-function sheet(title,html,onMount){
+function sheet(title,html,onMount,onClose){
   const l=$('layer');l.innerHTML=`<div class="scrim" id="scrim"><div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><h3>${esc(title)}</h3><button class="ib" id="shClose" aria-label="Tutup">${ico.x}</button></div>${html}</div></div>`;
-  const close=()=>{l.innerHTML='';removeEventListener('keydown',k)};const k=e=>{if(e.key==='Escape')close()};addEventListener('keydown',k);
+  const close=()=>{l.innerHTML='';removeEventListener('keydown',k);onClose?.()};const k=e=>{if(e.key==='Escape')close()};addEventListener('keydown',k);
   $('shClose').onclick=close;$('scrim').onclick=e=>{if(e.target.id==='scrim')close()};
   onMount?.(close);
 }
 function confirmBox(t,msg,ok,fn){sheet(t,`<p>${esc(msg)}</p><div class="row2"><button class="btn" id="cNo">Batal</button><button class="btn pri" id="cYes">${esc(ok)}</button></div>`,close=>{$('cNo').onclick=close;$('cYes').onclick=()=>{close();fn()}})}
+
+const askBox=(t,msg,labels)=>new Promise(ok=>{let v=-1;sheet(t,`<p>${esc(msg)}</p><div class="row2">${labels.map((l,n)=>`<button class="btn${n?'':' pri'}" id="ask${n}">${esc(l)}</button>`).join('')}</div>`,close=>labels.forEach((l,n)=>$('ask'+n).onclick=()=>{v=n;close()}),()=>ok(v))});
 
 $('newTrip').onclick=()=>tripForm();
 $('tEdit').onclick=()=>{tab='set';renderTrip();$('pane-set').scrollIntoView({behavior:'smooth'})};
@@ -463,7 +485,7 @@ function tripForm(){
     <label class="f">Nama trip<input id="nfName" required placeholder="mis. Jepang Des 2026" autocomplete="off"></label>
     <div class="g2"><label class="f">Mulai<input id="nfStart" type="date"></label><label class="f">Selesai<input id="nfEnd" type="date"></label></div>
     <label class="f">Peserta (pisahkan dengan koma)<input id="nfPeople" placeholder="mis. Andi, Sari"></label>
-    <p class="note" style="margin:0">Semua jumlah dikonversi ke Rupiah. Kurs diisi setelah bon terbaca.</p>
+    <p class="note" style="margin:0">Semua jumlah dikonversi ke Rupiah dengan kurs pada tanggal tiap transaksi, otomatis.</p>
     <button class="btn pri">Buat trip</button></form>`,close=>{
     $('nfName').focus();
     $('tf').onsubmit=async e=>{e.preventDefault();
@@ -480,6 +502,7 @@ function editItem(i){
   sheet(i.status==='done'?'Detail transaksi':'Isi transaksi',`
     ${i.assetId?`<div class="photo"><img id="ePhoto" src="/_blob/${encodeURIComponent(i.assetId)}" alt="Foto bon"></div>`:''}
     ${KINDL[i.kind]||i.src?`<p class="note" style="margin:-6px 0 12px">${[KINDL[i.kind]?'Jenis dokumen: '+esc(KINDL[i.kind]):'',i.src?'Dari '+esc(i.src):'',i.note?esc(i.note):''].filter(Boolean).join(' · ')}</p>`:''}
+    ${i.currency&&i.currency!=='IDR'&&rateOf(i)?`<p class="note" style="margin:0 0 12px">Kurs ${manualRate(i.currency)?'manual':esc(fd(rateDay(i)))}: 1 ${esc(i.currency)} = Rp ${esc(new Intl.NumberFormat('id-ID',{maximumFractionDigits:2}).format(rateOf(i)))}${i.amount?' · '+esc(rp(i.amount*rateOf(i))):''}</p>`:''}
     <form class="form" id="ef">
       <label class="f">Vendor<input id="eVendor" value="${esc(i.vendor||'')}" autocomplete="off"></label>
       <label class="f">Keterangan<input id="eDesc" value="${esc(i.description||'')}" autocomplete="off"></label>
@@ -502,7 +525,7 @@ function editItem(i){
     };
     $('eDel').onclick=()=>{close();confirmBox('Hapus transaksi ini?',(i.vendor||'Transaksi')+' akan dihapus untuk semua orang.','Hapus',async()=>{
       try{await db.doc(`trips/${cur.id}/items/${i.id}`).delete();if(i.assetId&&assets&&!items.some(x=>x.id!==i.id&&x.assetId===i.assetId))assets.delete(i.assetId).catch(()=>{})}catch(e){toast('Gagal menghapus ('+e.code+')')}})};
-    $('eRe')?.addEventListener('click',async()=>{close();await db.doc(`trips/${cur.id}/items/${i.id}`).update({status:'pending',error:'',updatedAt:Date.now()}).catch(()=>{});enqueue([{id:i.id,assetId:i.assetId,trip:cur.id}])});
+    $('eRe')?.addEventListener('click',async()=>{close();await db.doc(`trips/${cur.id}/items/${i.id}`).update({status:'pending',error:'',updatedAt:Date.now()}).catch(()=>{});enqueue([{id:i.id,assetId:i.assetId,trip:cur.id,by:i.paidBy,src:i.src,pdfId:i.pdfId}])});
   });
 }
 
@@ -547,10 +570,9 @@ async function renderPdfPage(doc,n){
   const c=document.createElement('canvas');c.width=Math.round(vp.width);c.height=Math.round(vp.height);
   const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);
   await page.render({canvasContext:ctx,viewport:vp}).promise;page.cleanup?.();
-  return await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));c.width=c.height=0;return b;
 }
 const isPdf=f=>f.type==='application/pdf'||/\.pdf$/i.test(f.name||'');
-const MAXPAGES=60;
 async function keepAwake(){if(wake&&!wake.released)return;try{wake=await navigator.wakeLock?.request('screen')}catch{wake=null}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&(upBusy||qBusy))keepAwake()});
 
@@ -559,14 +581,22 @@ async function upload(files){
   if(upBusy){toast('Tunggu unggahan sebelumnya selesai dulu.');return}
   const trip=cur.id,by=payer();
   upBusy=true;upDone=0;upTotal=0;upLabel='';clearTimeout(finishTimer);finishTimer=null;
-  if(!qBusy){qDone=0;qTotal=0;durs.length=0}
+  if(!qBusy){queue.length=0;qStop=false;qDone=0;qTotal=0;durs.length=0}
   keepAwake();renderProgress();
-  const plan=[];
+  const plan=[],docs=[];let bad=0;
   for(const f of files){
     if(isPdf(f)){
       try{const lib=await loadPdfLib();const doc=await lib.getDocument({data:await f.arrayBuffer(),isEvalSupported:false}).promise;
-        const pages=Math.min(doc.numPages,MAXPAGES);if(doc.numPages>MAXPAGES)toast(`${f.name}: hanya ${MAXPAGES} halaman pertama yang diambil.`,6000);
-        for(let n=1;n<=pages;n++)plan.push({pdf:doc,n,name:f.name,pages})}
+        const pages=doc.numPages,fp=String(doc.fingerprints?.[0]||''),have=new Set();
+        for(const i of items){const m=/^(.*) · hal\. (\d+)$/.exec(i.src||'');if(m&&(i.pdfId?i.pdfId===fp:m[1]===f.name))have.add(+m[2])}
+        let skip=false;const left=pages-[...have].filter(n=>n<=pages).length;
+        if(have.size){
+          const a=left>0?await askBox('Lanjutkan PDF ini?',`${f.name} berisi ${pages} halaman, dan ${pages-left} di antaranya sudah ada di trip ini.`,[`Unggah ${left} halaman sisanya`,'Unggah semua lagi']):await askBox('PDF ini sudah ada',`Semua ${pages} halaman ${f.name} sudah ada di trip ini.`,['Tidak usah','Unggah semua lagi']);
+          if(a<0||(a===0&&left<=0)){doc.destroy?.();continue}
+          skip=a===0;
+        }
+        docs.push(doc);
+        for(let n=1;n<=pages;n++)if(!skip||!have.has(n))plan.push({pdf:doc,n,name:f.name,pages,fp})}
       catch(e){toast('PDF tidak bisa dibuka: '+(f.name||'file'),6000)}
     }else plan.push({file:f});
   }
@@ -580,20 +610,22 @@ async function upload(files){
       const a=await assets.upload(blob.type?blob:new Blob([blob],{type:'image/jpeg'}));
       const id=newId('i');
       const src=it.pdf?`${it.name} · hal. ${it.n}`:'';
-      await db.doc(`trips/${trip}/items/${id}`).set({status:'pending',assetId:a.id,paidBy:by,src,createdAt:Date.now(),updatedAt:Date.now()});
-      blobs.set(id,blob);ok++;
-      enqueue([{id,assetId:a.id,trip}]);
-    }catch(e){toast((it.pdf?'Halaman '+it.n+' gagal diunggah':'Satu foto gagal diunggah')+' ('+(e.code||'error')+')')}
+      await db.doc(`trips/${trip}/items/${id}`).set({status:'pending',assetId:a.id,paidBy:by,src,pdfId:it.fp||'',createdAt:Date.now(),updatedAt:Date.now()});
+      if(blobs.size<12)blobs.set(id,blob);ok++;bad=0;
+      enqueue([{id,assetId:a.id,trip,by,src,pdfId:it.fp||''}],true);
+    }catch(e){bad++;toast((it.pdf?'Halaman '+it.n+' gagal diunggah':'Satu foto gagal diunggah')+' ('+(e.code||'error')+')')}
     upDone++;renderProgress();
+    if(bad>=3){toast(`Unggahan berhenti di gambar ke-${upDone} dari ${upTotal}. Unggah file yang sama lagi untuk melanjutkan sisanya.`,9000);break}
   }
   upBusy=false;upLabel='';
-  for(const it of plan)if(it.pdf&&it.n===it.pages)it.pdf.destroy?.();
+  for(const d of docs)d.destroy?.();
   if(ok)toast(ok+' gambar tersimpan di folder trip');
   if(!qBusy)finish();else renderProgress();
 }
-function enqueue(jobs){
+function enqueue(jobs,auto){
   if(!sample||!canImg){renderTrip();return}
   for(const j of jobs)if(!queue.some(q=>q.id===j.id)){queue.push(j);qTotal++}
+  if(auto&&qStop)return;
   qStop=false;runQueue();
 }
 async function worker(){
@@ -652,8 +684,8 @@ function renderProg(s){
 }
 $('progBtn').onclick=()=>{
   const ws=items.filter(i=>i.assetId&&(i.status==='pending'||i.status==='error'||(i.status==='processing'&&Date.now()-(i.updatedAt||0)>300000)));
-  clearTimeout(finishTimer);finishTimer=null;qDone=0;qTotal=0;durs.length=0;
-  enqueue(ws.map(i=>({id:i.id,assetId:i.assetId,trip:cur.id})));
+  clearTimeout(finishTimer);finishTimer=null;if(!qBusy){queue.length=0;qDone=0;qTotal=0;durs.length=0}
+  enqueue(ws.map(i=>({id:i.id,assetId:i.assetId,trip:cur.id,by:i.paidBy,src:i.src,pdfId:i.pdfId})));
 };
 
 function prompt(t){
@@ -696,8 +728,7 @@ async function readOne(j){
         confidence:['high','medium','low'].includes(x.confidence)?x.confidence:'medium',note:String(x.note||'').slice(0,200),status:'done',error:'',updatedAt:Date.now()}};
     if(!tx.length){await ref.update({kind,status:'done',vendor:kind==='not_expense'?'Bukan pengeluaran':'',excluded:kind==='not_expense',amount:null,confidence:'low',note:kind==='not_expense'?'Claude menilai gambar ini bukan bukti pengeluaran.':'Tidak ada transaksi terbaca.',updatedAt:Date.now()});return}
     await ref.update(map(tx[0]));
-    const base=items.find(x=>x.id===j.id)||{};
-    for(const x of tx.slice(1,20)){await db.doc(`trips/${j.trip}/items/${newId('i')}`).set({...map(x),assetId:j.assetId,paidBy:base.paidBy||'',src:base.src||'',createdAt:Date.now()})}
+    for(const x of tx.slice(1)){await db.doc(`trips/${j.trip}/items/${newId('i')}`).set({...map(x),assetId:j.assetId,paidBy:j.by||'',src:j.src||'',pdfId:j.pdfId||'',createdAt:Date.now()})}
     blobs.delete(j.id);return 'done';
   }catch(e){
     const c=e?.code;
@@ -722,17 +753,18 @@ $('exportBtn').onclick=async()=>{
     const ink='FF10223A',sky='FFD9EEFA';
     const head=(ws,r)=>{const row=ws.getRow(r);row.font={bold:true,color:{argb:'FFFFFFFF'}};row.fill={type:'pattern',pattern:'solid',fgColor:{argb:ink}};row.alignment={vertical:'middle',wrapText:true};row.height=30};
     const rows=items.filter(i=>i.status==='done').sort((a,b)=>(a.date||'9999').localeCompare(b.date||'9999')||(a.time||'').localeCompare(b.time||''));
-    const curs=[...new Set(rows.map(i=>i.currency||'IDR').filter(c=>c!=='IDR'))].sort();
-    const kEnd=2+curs.length,last=Math.max(2,rows.length+1);
+    const val=i=>i.excluded?0:(Number(i.amount)||0)*(rateOf(i)||0),sumv=f=>rows.reduce((t,i)=>t+(f(i)?val(i):0),0);
+    const kKeys=[...new Set(rows.filter(i=>(i.currency||'IDR')!=='IDR').map(i=>i.currency+'|'+rateDay(i)))].sort();
+    const kEnd=Math.max(2,1+kKeys.length),last=Math.max(2,rows.length+1);
     const wr=wb.addWorksheet('Rekap');
     const ws=wb.addWorksheet('Transaksi',{views:[{state:'frozen',ySplit:1}]});
     const wk=wb.addWorksheet('Kurs');
     // Kurs
-        wk.columns=[{header:'Mata uang',key:'c',width:14},{header:'Kurs ke IDR (1 unit = Rp)',key:'r',width:26},{header:'Keterangan',key:'n',width:46}];
+        wk.columns=[{header:'Mata uang',key:'c',width:12},{header:'Tanggal',key:'d',width:14},{header:'1 unit = Rp',key:'r',width:16},{header:'Keterangan',key:'n',width:52}];
     head(wk,1);
-    wk.addRow({c:'IDR',r:1,n:'Mata uang dasar'});
-    for(const c of curs)wk.addRow({c,r:rateOf(c)||null,n:rateOf(c)?'Ubah angka ini, semua total ikut berubah':'BELUM DIISI: isi kurs agar masuk total'});
-    wk.getColumn('r').numFmt='#,##0.0000';
+    const kRow={};
+    for(const k of kKeys){const [c,d]=k.split('|');const r=manualRate(c)||autoRate(c,d);kRow[k]=wk.addRow({c,d:pdu(d),r:r||null,n:manualRate(c)?'Kurs manual':r?'Kurs tengah pasar harian (otomatis), boleh diubah':'BELUM ADA: isi agar masuk total'}).number}
+    wk.getColumn('d').numFmt='dd-mmm-yyyy';wk.getColumn('r').numFmt='#,##0.00';
     // Transaksi
     ws.columns=[
       {header:'No',key:'no',width:5},{header:'Tanggal bayar',key:'date',width:13},{header:'Jam',key:'time',width:7},{header:'Vendor',key:'vendor',width:28},{header:'Keterangan',key:'desc',width:36},
@@ -742,11 +774,11 @@ $('exportBtn').onclick=async()=>{
     head(ws,1);
     rows.forEach((i,n)=>{const r=n+2;
       ws.addRow({no:n+1,date:pdu(i.date)||null,time:i.time||'',vendor:i.vendor||'',desc:i.description||'',cat:CATL[i.category]||'Lainnya',paid:i.paidBy||'',met:METL[i.method]||'',tim:i.timing==='prepaid'?'Prepaid':'Saat trip',svc:i.serviceDate||'',ref:i.reference||'',kind:KINDL[i.kind]||'',cur:i.currency||'IDR',amt:i.amount??null,
-        rate:{formula:`IFERROR(VLOOKUP(M${r},Kurs!$A$2:$B$${kEnd},2,FALSE),0)`},idr:{formula:`IF(Q${r}="Ya",N${r}*O${r},0)`},inc:i.excluded?'Tidak':'Ya',flag:(flags.get(i.id)||[]).join('; '),note:[i.notes,i.note].filter(Boolean).join(' · '),src:i.src||''});
+        rate:{formula:!i.date&&(i.currency||'IDR')!=='IDR'?`Kurs!$C$${kRow[i.currency+'|'+rateDay(i)]}`:`IF(M${r}="IDR",1,IFERROR(AVERAGEIFS(Kurs!$C$2:$C$${kEnd},Kurs!$A$2:$A$${kEnd},M${r},Kurs!$B$2:$B$${kEnd},B${r}),IFERROR(AVERAGEIFS(Kurs!$C$2:$C$${kEnd},Kurs!$A$2:$A$${kEnd},M${r}),0)))`,result:rateOf(i)||0},idr:{formula:`IF(Q${r}="Ya",N${r}*O${r},0)`,result:val(i)},inc:i.excluded?'Tidak':'Ya',flag:(flags.get(i.id)||[]).join('; '),note:[i.notes,i.note].filter(Boolean).join(' · '),src:i.src||''});
     });
     ws.getColumn('date').numFmt='dd-mmm-yyyy';ws.getColumn('amt').numFmt='#,##0.##';ws.getColumn('rate').numFmt='#,##0.00';ws.getColumn('idr').numFmt='#,##0';
     ws.autoFilter={from:'A1',to:'T1'};
-    const tr=ws.addRow({desc:'TOTAL',idr:{formula:`SUM(P2:P${last})`}});tr.font={bold:true};tr.fill={type:'pattern',pattern:'solid',fgColor:{argb:sky}};
+    const tr=ws.addRow({desc:'TOTAL',idr:{formula:`SUM(P2:P${last})`,result:sumv(()=>1)}});tr.font={bold:true};tr.fill={type:'pattern',pattern:'solid',fgColor:{argb:sky}};
     for(let r=2;r<=last;r++)ws.getCell('Q'+r).dataValidation={type:'list',allowBlank:false,formulae:['"Ya,Tidak"']};
     // Rekap
     wr.getColumn(1).width=34;wr.getColumn(2).width=18;
@@ -754,17 +786,17 @@ $('exportBtn').onclick=async()=>{
     let r=1;
     const title=t=>{const c=wr.getCell('A'+r);c.value=t;c.font={bold:true,size:14,color:{argb:ink}};r++};
     const hdr=(a,b)=>{wr.getCell('A'+r).value=a;wr.getCell('B'+r).value=b;head(wr,r);r++};
-    const line=(a,f)=>{wr.getCell('A'+r).value=a;wr.getCell('B'+r).value={formula:f};wr.getCell('B'+r).numFmt='#,##0';r++};
+    const line=(a,f,q)=>{wr.getCell('A'+r).value=a;wr.getCell('B'+r).value={formula:f,result:sumv(q)};wr.getCell('B'+r).numFmt='#,##0';r++};
     title(cur.name+' — '+rangeText(cur));r++;
     hdr('Ringkasan','Rp');
-    line('Total pengeluaran',`SUM(${T})`);
-    line('Dibayar sebelum trip (prepaid)',`SUMIFS(${T},Transaksi!$I$2:$I$${last},"Prepaid")`);
-    line('Dibayar selama trip',`SUMIFS(${T},Transaksi!$I$2:$I$${last},"Saat trip")`);r++;
-    hdr('Per kategori','Rp');for(const [,l] of CATS)line(l,`SUMIFS(${T},Transaksi!$F$2:$F$${last},"${l.replace(/"/g,'""')}")`);r++;
+    line('Total pengeluaran',`SUM(${T})`,()=>1);
+    line('Dibayar sebelum trip (prepaid)',`SUMIFS(${T},Transaksi!$I$2:$I$${last},"Prepaid")`,i=>i.timing==='prepaid');
+    line('Dibayar selama trip',`SUMIFS(${T},Transaksi!$I$2:$I$${last},"Saat trip")`,i=>i.timing!=='prepaid');r++;
+    hdr('Per kategori','Rp');for(const [k,l] of CATS)line(l,`SUMIFS(${T},Transaksi!$F$2:$F$${last},"${l.replace(/"/g,'""')}")`,i=>(CATL[i.category]?i.category:'other')===k);r++;
     const ppl=[...new Set([...(cur.people||[]),...rows.map(i=>i.paidBy).filter(Boolean)])];
-    if(ppl.length){hdr('Per orang','Rp');for(const p of ppl)line(p,`SUMIFS(${T},Transaksi!$G$2:$G$${last},"${p.replace(/"/g,'""')}")`);r++}
+    if(ppl.length){hdr('Per orang','Rp');for(const p of ppl)line(p,`SUMIFS(${T},Transaksi!$G$2:$G$${last},"${p.replace(/"/g,'""')}")`,i=>i.paidBy===p);r++}
     const days=[...new Set(rows.map(i=>i.date).filter(Boolean))].sort();
-    if(days.length){hdr('Per tanggal','Rp');for(const d of days){wr.getCell('A'+r).value=pdu(d);wr.getCell('A'+r).numFmt='dddd, dd mmm yyyy';wr.getCell('A'+r).alignment={horizontal:'left'};wr.getCell('B'+r).value={formula:`SUMIFS(${T},Transaksi!$B$2:$B$${last},A${r})`};wr.getCell('B'+r).numFmt='#,##0';r++}}
+    if(days.length){hdr('Per tanggal','Rp');for(const d of days){wr.getCell('A'+r).value=pdu(d);wr.getCell('A'+r).numFmt='dddd, dd mmm yyyy';wr.getCell('A'+r).alignment={horizontal:'left'};wr.getCell('B'+r).value={formula:`SUMIFS(${T},Transaksi!$B$2:$B$${last},A${r})`,result:sumv(i=>i.date===d)};wr.getCell('B'+r).numFmt='#,##0';r++}}
     r++;wr.getCell('A'+r).value='Semua angka di sheet ini memakai rumus dari sheet Transaksi dan Kurs; ubah di sana, rekap ikut berubah.';wr.getCell('A'+r).font={italic:true,color:{argb:'FF5A6B80'}};
     const buf=await wb.xlsx.writeBuffer();
     const fname=(cur.name||'trip').replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')+'-expense.xlsx';
